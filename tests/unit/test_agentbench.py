@@ -1,0 +1,100 @@
+import json
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agentbench import app as ab
+from harbor.models.job.config import JobConfig
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setitem(ab.EXPECTED, "tb", 1)
+    monkeypatch.setattr(ab, "DATA", tmp_path)
+    monkeypatch.setattr(ab, "JOBS", tmp_path / "jobs")
+    monkeypatch.setenv("NEW_API_URL", "https://gateway.invalid/v1")
+    monkeypatch.setenv("NEW_API_KEY", "test-secret")
+    monkeypatch.setenv("AGENTBENCH_TB", str(tmp_path / "terminal-bench"))
+    task = ab.directory("tb") / "example"
+    task.mkdir(parents=True)
+    (task / "task.toml").touch()
+    (task / "instruction.md").touch()
+    return TestClient(ab.app)
+
+
+def request_config():
+    return {
+        "dataset": "tb",
+        "agents": list(ab.AGENTS),
+        "model": "model-id",
+        "parallel": 2,
+        "samples": 3,
+    }
+
+
+def test_config(client):
+    config = ab.build(ab.Run(**request_config()))
+    job = JobConfig.model_validate(config)
+    assert job.n_samples == 3
+    assert [a.base_url for a in job.agents] == ["https://gateway.invalid/v1"] * 2 + [
+        "https://gateway.invalid"
+    ]
+    assert "test-secret" not in json.dumps(config)
+    assert "test-secret" not in client.get("/options").text
+
+
+def test_reject(client):
+    assert client.post("/run", json=request_config()).status_code == 403
+    for override in [
+        {"task": "../x"},
+        {"dataset": "unknown"},
+        {"agents": ["os:system"]},
+        {"samples": 0},
+    ]:
+        assert (
+            client.post(
+                "/run",
+                json=request_config() | override,
+                headers={"X-AgentBench": "launch"},
+            ).status_code
+            == 422
+        )
+
+
+def test_submit_and_score(client):
+    with (
+        patch.object(ab.subprocess, "Popen") as popen,
+        patch.object(ab.shutil, "which", return_value="/bin/harbor"),
+    ):
+        popen.return_value.wait.return_value = 0
+        result = client.post(
+            "/run", json=request_config(), headers={"X-AgentBench": "launch"}
+        )
+        assert result.status_code == 200
+        assert popen.call_args.args[0][:3] == ["/bin/harbor", "run", "-c"]
+    for i, reward in enumerate([1, 0, None]):
+        trial = ab.JOBS / result.json()["job"] / str(i)
+        trial.mkdir(parents=True)
+        (trial / "result.json").write_text(
+            json.dumps(
+                {
+                    "finished_at": "done",
+                    "config": {"agent": {"name": "codex"}},
+                    "verifier_result": {"rewards": {"reward": reward}},
+                }
+            )
+        )
+    rows = client.get("/results").json()
+    assert len(rows) == 3
+    assert rows[1][-2:] == ["50.0%", 1]
+
+
+def test_incomplete_dataset(client, monkeypatch):
+    monkeypatch.setitem(ab.EXPECTED, "tb", 89)
+    with pytest.raises(ab.HTTPException) as exc:
+        ab.build(ab.Run(**request_config()))
+    assert exc.value.status_code == 409
+    assert ab.build(ab.Run(**request_config(), task="example"))["datasets"][0][
+        "task_names"
+    ] == ["example"]
