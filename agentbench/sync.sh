@@ -9,5 +9,5 @@ if [[ "${1:-}" == --merge ]]; then
   git merge --no-edit upstream/main
   uv sync --frozen
   uv run pytest tests/unit/test_agentbench.py
-  (cd apps/viewer && bun install --frozen-lockfile && bun run build)
+  (cd apps/viewer && bun install --frozen-lockfile && bun x vite build --config vite.bench.ts)
 fi

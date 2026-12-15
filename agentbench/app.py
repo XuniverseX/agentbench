@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,7 +14,8 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -256,6 +256,31 @@ def launch(run: Run, request: Request):
     return {"job": folder.name}
 
 
+def trials(job: Path):
+    for result in sorted(job.glob("*/result.json")):
+        try:
+            trial = json.loads(result.read_text())
+        except (OSError, ValueError):
+            continue
+        exception = trial.get("exception_info") or {}
+        reward = ((trial.get("verifier_result") or {}).get("rewards") or {}).get(
+            "reward"
+        )
+        if not trial.get("finished_at"):
+            state = "运行中"
+        elif not trial.get("reward_valid", not exception) or reward not in (0, 1):
+            state = "异常"
+        else:
+            state = "通过" if reward else "未通过"
+        yield {
+            "trial": result.parent.name,
+            "task": trial.get("task_name") or result.parent.name,
+            "agent": trial["config"]["agent"].get("name") or "internal",
+            "state": state,
+            "error": exception.get("exception_type") or "",
+        }
+
+
 def summarize(folder: Path, history=False):
     job = folder if history else JOBS / folder.name
     config = json.loads((folder / "config.json").read_text())
@@ -265,25 +290,10 @@ def summarize(folder: Path, history=False):
     ) * config.get("n_samples", config.get("n_attempts", 1))
     label = dataset.get("name") or Path(dataset.get("path") or "").name or "单题"
     counts = {a.get("name") or "internal": [0, 0, 0] for a in config["agents"]}
-    for result in job.glob("*/result.json"):
-        try:
-            trial = json.loads(result.read_text())
-        except json.JSONDecodeError:
-            continue
-        if not trial.get("finished_at"):
-            continue
-        name = trial["config"]["agent"].get("name") or "internal"
-        if name not in counts:
-            continue
-        reward = ((trial.get("verifier_result") or {}).get("rewards") or {}).get(
-            "reward"
-        )
-        if not trial.get(
-            "reward_valid", not trial.get("exception_info")
-        ) or reward not in (0, 1):
-            counts[name][2] += 1
-        else:
-            counts[name][int(reward)] += 1
+    for item in trials(job):
+        name = item["agent"]
+        if name in counts and item["state"] != "运行中":
+            counts[name][{"未通过": 0, "通过": 1, "异常": 2}[item["state"]]] += 1
     status = folder / "exit"
     for agent, (failed, passed, errors) in counts.items():
         done = failed + passed + errors
@@ -315,46 +325,56 @@ def summarize(folder: Path, history=False):
         ]
 
 
-@app.get("/results")
-def results(workspace: str = "default"):
+def batches(workspace: str):
     read_workspace(workspace)
     folders = {p.parent.name: p.parent for p in JOBS.glob("*/config.json")}
     folders.update(
         {p.parent.name: p.parent for p in (DATA / "runs").glob("ab-*/config.json")}
     )
-    rows = []
     for folder in sorted(
         folders.values(), key=lambda f: f.stat().st_mtime, reverse=True
     ):
         marker = folder / "workspace"
         if (marker.read_text() if marker.exists() else "default") != workspace:
             continue
-        try:
-            rows.extend(summarize(folder))
-        except (OSError, ValueError, KeyError, TypeError, IndexError):
-            continue
+        yield folder.name, folder, False
     history = os.getenv("AGENTBENCH_HISTORY")
     if workspace == "default" and history and Path(history).resolve() != JOBS.resolve():
         for path in sorted(Path(history).glob("*/config.json"), reverse=True):
-            try:
-                rows.extend(summarize(path.parent, history=True))
-            except (OSError, ValueError, KeyError, TypeError, IndexError):
-                continue
+            yield "历史 · " + path.parent.name, path.parent, True
+
+
+@app.get("/results")
+def results(workspace: str = "default"):
+    rows = []
+    for _, folder, history in batches(workspace):
+        try:
+            rows.extend(summarize(folder, history))
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            continue
     return rows
 
 
+@app.get("/details")
+def details(job: str, workspace: str = "default"):
+    for name, folder, history in batches(workspace):
+        if name == job:
+            return list(trials(folder if history else JOBS / folder.name))
+    raise HTTPException(404, "当前工作区未找到该批次")
+
+
 def platform():
-    from harbor.viewer.server import create_app
-
-    JOBS.mkdir(parents=True, exist_ok=True)
-    viewer = create_app(JOBS, static_dir=ROOT.parent / "apps/viewer/build/client")
-
-    @asynccontextmanager
-    async def lifespan(parent: FastAPI):
-        async with viewer.router.lifespan_context(viewer):
-            yield
-
-    root = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+    static = ROOT.parent / "apps/viewer/build/agentbench"
+    root = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     root.mount("/bench-api", app)
-    root.mount("/", viewer)
+    for directory in ("assets", "fonts"):
+        root.mount("/" + directory, StaticFiles(directory=static / directory))
+
+    @root.get("/")
+    @root.get("/bench")
+    def home():
+        return FileResponse(
+            static / "bench.html", headers={"Cache-Control": "no-cache"}
+        )
+
     return root

@@ -144,3 +144,30 @@ def test_workspaces(client):
         "new-secret"
         not in (ab.DATA / "runs" / result.json()["job"] / "config.json").read_text()
     )
+
+
+def test_details_are_scoped_and_redacted(client):
+    folder = ab.DATA / "runs" / "ab-fixture"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text("{}")
+    trial = ab.JOBS / folder.name / "trial1"
+    trial.mkdir(parents=True)
+    (trial / "result.json").write_text(
+        json.dumps(
+            {
+                "task_name": "one",
+                "finished_at": "done",
+                "config": {"agent": {"name": "codex", "key": "private"}},
+                "exception_info": {
+                    "exception_type": "Timeout",
+                    "exception_message": "private",
+                },
+            }
+        )
+    )
+    result = client.get("/details?job=ab-fixture")
+    assert result.json()[0]["state"] == "异常"
+    assert "private" not in result.text
+    (folder / "workspace").write_text("other")
+    assert client.get("/details?job=ab-fixture").status_code == 404
+    assert client.get("/details?job=../ab-fixture").status_code == 404

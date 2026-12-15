@@ -1,3 +1,9 @@
+import "./app.css";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ThemeProvider, useTheme } from "next-themes";
+import { Toaster } from "sonner";
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -63,9 +69,6 @@ async function api<T>(path: string, body?: object): Promise<T> {
 const select =
   "block h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm";
 const label = "grid min-w-0 gap-2 text-sm font-medium";
-export function meta() {
-  return [{ title: "AgentBench · Harbor" }];
-}
 export default function Bench() {
   const [params, set] = useSearchParams();
   const name = params.get("workspace") || "default";
@@ -104,6 +107,7 @@ function WorkspacePage({
   change: (s: string) => void;
 }) {
   const w = options.current;
+  const [job, setJob] = useState("");
   const [modal, show] = useState<"create" | "edit" | "run" | null>(null);
   const [dataset, pick] = useState("tb");
   const [agents, choose] = useState(["deepseek-harness"]);
@@ -163,7 +167,8 @@ function WorkspacePage({
     }
   }
   return (
-    <main className="min-w-0 space-y-6 px-4 py-6 sm:px-7">
+    <main className="mx-auto max-w-[1500px] min-w-0 space-y-6 px-4 py-6 sm:px-8">
+      <Details workspace={w.name} job={job} close={() => setJob("")} />
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="mr-2 text-xl font-semibold tracking-tight">工作区</h1>
         <select
@@ -267,13 +272,14 @@ function WorkspacePage({
                               : "max-w-48")
                       }
                     >
-                      {j === 0 && !cell.startsWith("历史 · ") ? (
-                        <Link
-                          className="font-medium hover:underline"
-                          to={"/jobs/" + encodeURIComponent(cell)}
+                      {j === 0 ? (
+                        <button
+                          type="button"
+                          className="block w-full cursor-pointer truncate text-left font-medium hover:underline"
+                          onClick={() => setJob(row[0])}
                         >
                           {cell}
-                        </Link>
+                        </button>
                       ) : j === 1 ? (
                         String(cell).split(":").pop()
                       ) : (
@@ -303,8 +309,8 @@ function WorkspacePage({
         </Table>
       </div>
       <p className="text-xs text-muted-foreground">
-        每 10 秒刷新。通过率只统计有效的二值评分，异常单列。点击批次查看 Harbor
-        任务详情。
+        每 10
+        秒刷新。通过率只统计有效的二值评分，异常单列。点击批次查看逐题结果。
       </p>
       <Dialog
         open={!!modal}
@@ -473,3 +479,130 @@ function WorkspacePage({
     </main>
   );
 }
+
+type Trial = {
+  trial: string;
+  task: string;
+  agent: string;
+  state: string;
+  error: string;
+};
+function Details({
+  workspace,
+  job,
+  close,
+}: {
+  workspace: string;
+  job: string;
+  close: () => void;
+}) {
+  const query = useQuery({
+    queryKey: ["details", workspace, job],
+    enabled: !!job,
+    refetchInterval: 10000,
+    queryFn: () =>
+      api<Trial[]>("details?" + new URLSearchParams({ workspace, job })),
+  });
+  return (
+    <Dialog
+      open={!!job}
+      onOpenChange={(v) => {
+        if (!v) close();
+      }}
+    >
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>逐题结果</DialogTitle>
+          <DialogDescription className="break-all">{job}</DialogDescription>
+        </DialogHeader>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {["任务", "Agent", "结果", "异常类型"].map((t) => (
+                <TableHead key={t}>{t}</TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {query.data?.map((t) => (
+              <TableRow key={t.trial}>
+                <TableCell
+                  title={t.trial}
+                  className="whitespace-normal break-all"
+                >
+                  {t.task}
+                </TableCell>
+                <TableCell>{t.agent.split(":").pop()}</TableCell>
+                <TableCell>
+                  <Badge
+                    variant={
+                      t.state === "异常"
+                        ? "destructive"
+                        : t.state === "通过"
+                          ? "default"
+                          : "outline"
+                    }
+                  >
+                    {t.state}
+                  </Badge>
+                </TableCell>
+                <TableCell>{t.error || "—"}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        {!query.data?.length && (
+          <p className="text-sm text-muted-foreground">
+            {query.error?.message ||
+              (query.isPending ? "正在读取…" : "尚未生成逐题结果")}
+          </p>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+function Header() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const dark = resolvedTheme === "dark";
+  return (
+    <header className="border-b bg-sidebar">
+      <div className="mx-auto max-w-[1500px] flex h-14 items-center gap-3 px-4 sm:px-8">
+        <svg viewBox="0 0 32 32" className="size-7" aria-hidden>
+          <rect width="32" height="32" rx="6" className="fill-foreground" />
+          <path
+            className="stroke-background"
+            strokeWidth="3"
+            d="M8 24v-8m8 8V6m8 18V11"
+          />
+        </svg>
+        <span className="text-lg font-semibold tracking-tight">AgentBench</span>
+        <span className="border-l pl-3 text-sm text-muted-foreground">
+          统一评测
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="ml-auto"
+          onClick={() => setTheme(dark ? "light" : "dark")}
+        >
+          {dark ? "浅色模式" : "深色模式"}
+        </Button>
+      </div>
+    </header>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  <BrowserRouter>
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="system"
+      storageKey="agentbench-theme"
+    >
+      <QueryClientProvider client={new QueryClient()}>
+        <Header />
+        <Bench />
+        <Toaster theme="system" />
+      </QueryClientProvider>
+    </ThemeProvider>
+  </BrowserRouter>,
+);
