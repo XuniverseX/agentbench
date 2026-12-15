@@ -30,6 +30,7 @@ import {
 } from "~/components/ui/sidebar";
 import type { ViewerConfig } from "~/lib/api";
 
+const bench = { label: "AgentBench", to: "/bench", icon: Task01Icon };
 const jobs = { label: "Jobs", to: "/", icon: FolderLibraryIcon };
 const rollouts = { label: "Rollouts", to: "/rollouts", icon: Activity01Icon };
 const tasks = { label: "Tasks", to: "/task-definitions", icon: Task01Icon };
@@ -46,7 +47,7 @@ export function ViewerShell({
   const isRollout =
     pathname.startsWith("/rollouts") ||
     matchPath("/jobs/:job/trials/:rollout", pathname);
-  const section = isRollout
+  const section = pathname === "/bench" ? bench : isRollout
     ? rollouts
     : pathname.startsWith("/task-definitions") || config.mode === "tasks"
         ? tasks
@@ -54,7 +55,7 @@ export function ViewerShell({
   const destinations =
     config.mode === "tasks"
       ? [tasks]
-      : [jobs, rollouts];
+      : [jobs, rollouts, bench];
   const location = config.server_url ?? config.folder;
   const locationLabel =
     config.source === "server" ? "server URL" : "folder path";

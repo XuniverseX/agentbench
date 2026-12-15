@@ -10,5 +10,4 @@ if [[ "${1:-}" == --merge ]]; then
   uv sync --frozen
   uv run pytest tests/unit/test_agentbench.py
   (cd apps/viewer && bun install --frozen-lockfile && bun run build)
-  echo '请用 harbor view --build 重建 Viewer 静态资源后再启动。'
 fi

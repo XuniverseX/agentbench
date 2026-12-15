@@ -98,3 +98,49 @@ def test_incomplete_dataset(client, monkeypatch):
     assert ab.build(ab.Run(**request_config(), task="example"))["datasets"][0][
         "task_names"
     ] == ["example"]
+
+
+def test_workspaces(client):
+    headers = {"X-AgentBench": "launch"}
+    data = {
+        "create": True,
+        "name": "研发",
+        "api_url": "https://new.invalid/v1",
+        "api_key": "new-secret",
+        "model": "model",
+    }
+
+    def save(**changes):
+        return client.post("/workspace", json=data | changes, headers=headers)
+
+    assert client.post("/workspace", json=data).status_code == 403
+    response = save()
+    assert response.status_code == 200
+    assert "new-secret" not in response.text
+    assert (ab.DATA / "workspaces/研发.json").stat().st_mode & 0o777 == 0o600
+    assert save().status_code == 409
+    assert save(name="../leak").status_code == 422
+    assert (
+        save(create=False, api_key="", api_url="https://other.invalid").status_code
+        == 422
+    )
+    assert save(create=False, api_key="", model="changed").status_code == 200
+    assert "new-secret" not in client.get("/options?workspace=研发").text
+    assert ab.read_workspace("研发").api_key.get_secret_value() == "new-secret"
+    assert ab.read_workspace("default").api_key.get_secret_value() == "test-secret"
+    with (
+        patch.object(ab.subprocess, "Popen") as popen,
+        patch.object(ab.shutil, "which", return_value="/bin/harbor"),
+    ):
+        popen.return_value.wait.return_value = 0
+        result = client.post(
+            "/run", json=request_config() | {"workspace": "研发"}, headers=headers
+        )
+        assert result.status_code == 200
+        assert popen.call_args.kwargs["env"]["NEW_API_KEY"] == "new-secret"
+    assert client.get("/results").json() == []
+    assert len(client.get("/results?workspace=研发").json()) == 3
+    assert (
+        "new-secret"
+        not in (ab.DATA / "runs" / result.json()["job"] / "config.json").read_text()
+    )

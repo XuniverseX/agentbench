@@ -1,0 +1,475 @@
+import { useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
+import { Badge } from "~/components/ui/badge";
+import { Checkbox } from "~/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "~/components/ui/dialog";
+import {
+  Table,
+  TableHeader,
+  TableHead,
+  TableBody,
+  TableRow,
+  TableCell,
+} from "~/components/ui/table";
+
+type Workspace = {
+  name: string;
+  api_url: string;
+  ready: boolean;
+  model: string;
+  parallel: number;
+  samples: number;
+};
+type Options = {
+  names: string[];
+  current: Workspace;
+  datasets: Record<
+    string,
+    { label: string; tasks: string[]; expected: number }
+  >;
+  agents: Record<string, string>;
+};
+async function api<T>(path: string, body?: object): Promise<T> {
+  const res = await fetch(
+    "/bench-api/" + path,
+    body
+      ? {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-AgentBench": "launch",
+          },
+          body: JSON.stringify(body),
+        }
+      : { cache: "no-store" },
+  );
+  if (!res.ok)
+    throw Error(
+      (await res.json().catch(() => null))?.detail ||
+        "请求失败，请检查服务日志",
+    );
+  return res.json();
+}
+const select =
+  "block h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm";
+const label = "grid min-w-0 gap-2 text-sm font-medium";
+export function meta() {
+  return [{ title: "AgentBench · Harbor" }];
+}
+export default function Bench() {
+  const [params, set] = useSearchParams();
+  const name = params.get("workspace") || "default";
+  const query = useQuery({
+    queryKey: ["bench", name],
+    queryFn: () =>
+      api<Options>("options?workspace=" + encodeURIComponent(name)),
+    retry: false,
+  });
+  if (query.error)
+    return (
+      <div className="p-6">
+        {query.error.message}{" "}
+        <Link className="underline" to="/bench">
+          返回默认工作区
+        </Link>
+      </div>
+    );
+  if (!query.data) return <p className="p-6">加载工作区…</p>;
+  return (
+    <WorkspacePage
+      key={name}
+      options={query.data}
+      change={(next) => {
+        if (next === name) void query.refetch();
+        else set({ workspace: next });
+      }}
+    />
+  );
+}
+function WorkspacePage({
+  options,
+  change,
+}: {
+  options: Options;
+  change: (s: string) => void;
+}) {
+  const w = options.current;
+  const [modal, show] = useState<"create" | "edit" | "run" | null>(null);
+  const [dataset, pick] = useState("tb");
+  const [agents, choose] = useState(["deepseek-harness"]);
+  const [task, setTask] = useState("");
+  const [samples, repeat] = useState(w.samples);
+  const [saving, busy] = useState(false);
+  const [error, fail] = useState("");
+  const [search, filter] = useState("");
+  const creating = modal === "create";
+  const ds = options.datasets[dataset];
+  const complete = ds.tasks.length === ds.expected;
+  const rows = useQuery({
+    queryKey: ["results", w.name],
+    queryFn: () =>
+      api<string[][]>("results?workspace=" + encodeURIComponent(w.name)),
+    refetchInterval: 10000,
+  });
+  const visible = rows.data?.filter((row) =>
+    row.slice(0, 4).join(" ").toLowerCase().includes(search.toLowerCase()),
+  );
+  function open(mode: typeof modal) {
+    fail("");
+    show(mode);
+    repeat(w.samples);
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    busy(true);
+    fail("");
+    try {
+      if (modal === "run") {
+        await api("run", {
+          ...data,
+          workspace: w.name,
+          dataset,
+          agents,
+          task,
+          samples,
+        });
+        toast.success("评测已提交");
+        void rows.refetch();
+      } else {
+        const saved = await api<Workspace>("workspace", {
+          ...data,
+          name: creating ? data.name : w.name,
+          create: creating,
+        });
+        toast.success("已保存工作区");
+        change(saved.name);
+      }
+      show(null);
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      busy(false);
+    }
+  }
+  return (
+    <main className="min-w-0 space-y-6 px-4 py-6 sm:px-7">
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="mr-2 text-xl font-semibold tracking-tight">工作区</h1>
+        <select
+          aria-label="切换工作区"
+          className={select + " max-w-52"}
+          value={w.name}
+          onChange={(e) => change(e.target.value)}
+        >
+          {options.names.map((name) => (
+            <option key={name}>{name}</option>
+          ))}
+        </select>
+        <Button variant="outline" onClick={() => open("create")}>
+          ＋ 新建工作区
+        </Button>
+        {w.ready && (
+          <Button variant="outline" onClick={() => open("edit")}>
+            配置
+          </Button>
+        )}
+        <Button
+          className="ml-auto"
+          onClick={() => open(w.ready ? "run" : "edit")}
+        >
+          {w.ready ? "＋ 新建评测" : "配置网关"}
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+        <Badge variant="secondary">
+          {w.ready ? "密钥已配置" : "密钥未配置"}
+        </Badge>
+        <span>{w.api_url || "请配置 New API 地址"}</span>
+        <span>·</span>
+        <span>{w.model || "未设置默认模型"}</span>
+        <span>·</span>
+        <span>
+          并发 {w.parallel} / 每题 {w.samples} 次
+        </span>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {Object.entries(options.datasets).map(([id, d]) => (
+          <div
+            key={id}
+            className="flex items-center justify-between rounded-lg border p-4 text-sm"
+          >
+            <span className="font-medium">{d.label}</span>
+            <Badge variant="outline">
+              {d.tasks.length} / {d.expected} 题
+            </Badge>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-base font-semibold">评测结果</h2>
+        <Badge variant="secondary">{visible?.length ?? 0}</Badge>
+        <Input
+          className="ml-auto max-w-xs"
+          placeholder="搜索批次、数据集、模型或 Agent"
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+        />
+        <Button variant="outline" onClick={() => void rows.refetch()}>
+          刷新
+        </Button>
+      </div>
+      <div className="overflow-hidden rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {[
+                "评测批次",
+                "Agent",
+                "通过率",
+                "异常",
+                "进度",
+                "数据集",
+                "模型",
+              ].map((t) => (
+                <TableHead key={t} className="px-3">
+                  {t}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {visible?.map((row, i) => (
+              <TableRow key={i}>
+                {[row[0], row[3], row[5], row[6], row[4], row[1], row[2]].map(
+                  (cell, j) => (
+                    <TableCell
+                      key={j}
+                      title={String(cell)}
+                      className={
+                        "px-3 tabular-nums truncate " +
+                        (j === 0
+                          ? "max-w-56"
+                          : j === 1
+                            ? "max-w-36"
+                            : j === 2
+                              ? "font-semibold"
+                              : "max-w-48")
+                      }
+                    >
+                      {j === 0 && !cell.startsWith("历史 · ") ? (
+                        <Link
+                          className="font-medium hover:underline"
+                          to={"/jobs/" + encodeURIComponent(cell)}
+                        >
+                          {cell}
+                        </Link>
+                      ) : j === 1 ? (
+                        String(cell).split(":").pop()
+                      ) : (
+                        cell
+                      )}
+                    </TableCell>
+                  ),
+                )}
+              </TableRow>
+            ))}
+            {!visible?.length && (
+              <TableRow>
+                <TableCell
+                  colSpan={7}
+                  className="h-32 text-center text-muted-foreground"
+                >
+                  {rows.error?.message ||
+                    (rows.isPending
+                      ? "正在读取记录…"
+                      : search
+                        ? "没有匹配的记录"
+                        : "当前工作区暂无评测。新建评测后，结果会在这里自动更新。")}
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        每 10 秒刷新。通过率只统计有效的二值评分，异常单列。点击批次查看 Harbor
+        任务详情。
+      </p>
+      <Dialog
+        open={!!modal}
+        onOpenChange={(value) => {
+          if (!value && !saving) open(null);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {creating
+                ? "新建工作区"
+                : modal === "run"
+                  ? "新建评测"
+                  : "工作区配置"}
+            </DialogTitle>
+            <DialogDescription>
+              {modal === "run"
+                ? w.name + " · " + w.api_url
+                : "密钥仅写入服务端配置文件。更换网关时需重新填写。"}
+            </DialogDescription>
+          </DialogHeader>
+          <form className="grid gap-4" onSubmit={submit} key={modal}>
+            {modal === "run" ? (
+              <>
+                <label className={label}>
+                  数据集
+                  <select
+                    className={select}
+                    value={dataset}
+                    onChange={(e) => {
+                      pick(e.target.value);
+                      setTask("");
+                    }}
+                  >
+                    {Object.entries(options.datasets).map(([id, d]) => (
+                      <option key={id} value={id}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className={label}>
+                  任务范围
+                  <select
+                    className={select}
+                    value={task}
+                    onChange={(e) => setTask(e.target.value)}
+                  >
+                    <option disabled={!complete} value="">
+                      {complete ? "全部任务" : "数据不全，请选单题"}
+                    </option>
+                    {ds.tasks.map((t) => (
+                      <option key={t}>{t}</option>
+                    ))}
+                  </select>
+                </label>
+                <div className="flex flex-wrap gap-4">
+                  {Object.entries(options.agents).map(([id, title]) => (
+                    <label key={id} className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={agents.includes(id)}
+                        onCheckedChange={(v) =>
+                          choose(
+                            v
+                              ? [...agents, id]
+                              : agents.filter((a) => a !== id),
+                          )
+                        }
+                      />
+                      {title}
+                    </label>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                {creating && (
+                  <label className={label}>
+                    工作区名称
+                    <Input name="name" required maxLength={48} />
+                  </label>
+                )}
+                <label className={label}>
+                  API URL
+                  <Input
+                    name="api_url"
+                    type="url"
+                    required
+                    defaultValue={creating ? "" : w.api_url}
+                    placeholder="https://gateway.example.com/v1"
+                  />
+                </label>
+                <label className={label}>
+                  API Key
+                  <Input
+                    type="password"
+                    name="api_key"
+                    autoComplete="new-password"
+                    required={creating || !w.ready}
+                    placeholder={
+                      creating || !w.ready ? "输入密钥" : "已配置，留空保持不变"
+                    }
+                  />
+                </label>
+              </>
+            )}
+            <label className={label}>
+              模型 ID
+              <Input
+                name="model"
+                required
+                defaultValue={creating ? "" : w.model}
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className={label}>
+                并发数
+                <Input
+                  name="parallel"
+                  type="number"
+                  min={1}
+                  max={16}
+                  required
+                  defaultValue={creating ? 2 : w.parallel}
+                />
+              </label>
+              <label className={label}>
+                每题次数
+                <Input
+                  type="number"
+                  name="samples"
+                  min={1}
+                  max={10}
+                  required
+                  defaultValue={creating ? 1 : w.samples}
+                  onChange={(e) => repeat(Number(e.target.value))}
+                />
+              </label>
+            </div>
+            {modal === "run" && (
+              <p className="text-sm">
+                预计执行{" "}
+                {(task ? 1 : complete ? ds.tasks.length : 0) *
+                  agents.length *
+                  samples}{" "}
+                次
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <Button
+              disabled={
+                saving ||
+                (modal === "run" && (!agents.length || (!task && !complete)))
+              }
+            >
+              {modal === "run" ? "开始评测" : "保存工作区"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </main>
+  );
+}
