@@ -30,16 +30,18 @@ uv sync --frozen --python 3.12
 (cd apps/viewer && bun install --frozen-lockfile && bun x vite build --config vite.bench.ts)
 ```
 
-### 2. 导入题库
+### 2. 选择题库来源
 
-Git 不包含题库、密钥、历史结果或 Docker 镜像。将单独交付的 `agentbench-p0.tar.gz` 和 `SHA256SUMS` 放在同一目录。以下假设使用 Linux，交付文件放在 `/opt/agentbench-import`。首次部署时解压到空的数据目录，升级时请另建目录，避免混用不同版本。
+平台代码不附带评测题库、密钥、历史结果或 Docker 镜像。可以直接启动空平台，在「导入题库」中填写 Git 仓库地址、版本和子目录，或上传 ZIP。内网环境可改填已同步的 Git 镜像地址。导入时保存本地快照，后续评测从本地读取。
 
-```bash
-IMPORT=/opt/agentbench-import
-(cd "$IMPORT" && sha256sum -c SHA256SUMS)
-mkdir -p agentbench/.local
-tar -xzf "$IMPORT/agentbench-p0.tar.gz" -C agentbench/.local
-```
+以下参考版本来自本仓库的 [registry.json](registry.json)。网页中的 Git 地址使用仓库根地址，提交号与子目录分别填写。GitHub 链接仅供查看，内网运行无需打开。
+
+| 题库 | Git 地址 | 版本 | 子目录 |
+| --- | --- | --- | --- |
+| [Terminal-Bench 2.0](https://github.com/laude-institute/terminal-bench-2/tree/69671fbaac6d67a7ef0dfec016cc38a64ef7a77c) | `https://github.com/laude-institute/terminal-bench-2.git` | `69671fbaac6d67a7ef0dfec016cc38a64ef7a77c` | 留空 |
+| [SWE-bench Verified](https://github.com/laude-institute/harbor-datasets/tree/86723674f04e4209ac479d0fb75d9d9f44b4377e/datasets/swebench-verified) | `https://github.com/laude-institute/harbor-datasets.git` | `86723674f04e4209ac479d0fb75d9d9f44b4377e` | `datasets/swebench-verified` |
+
+网页导入会新增一个命名快照，例如 `tb-v2`，保留原有两个预设目录。如需直接填充预设目录，参见[部署指南](agentbench/README.md)。自定义题库遵循 [Harbor 示例题格式](examples/tasks/hello-world)。
 
 任务运行时还可能拉取基础镜像、Git 仓库和测试依赖。请在宿主机和容器中分别检查内网镜像代理、DNS 与证书。Agent 安装脚本中的外部下载地址也要提前验证。
 
@@ -51,7 +53,7 @@ bash agentbench/start.sh
 
 访问 [AgentBench](http://127.0.0.1:8787/)。服务仅监听本机。远程使用时，在客户端执行 `ssh -N -L 8787:127.0.0.1:8787 user@server`，再访问同一地址。
 
-1. 确认两套题库分别显示 89/89 和 500/500。创建工作区，填写容器可访问的 New API 网关地址、专用密钥和模型 ID。
+1. 确认所选题库的题数符合来源版本。创建工作区，填写容器可访问的 New API 网关地址、专用密钥和模型 ID。
 2. 先选择一个 Agent、一题、并发 1、重复 1。确认工具调用、验证器和逐题结果均正常，再扩大范围。
 3. 对每个 Agent 和两套题库分别验证。禁止公网出口后复测，检查网关及镜像访问日志。仅完成安装和题库导入还不足以证明全流程可离线运行。
 

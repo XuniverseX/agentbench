@@ -6,7 +6,7 @@ import { ThemeProvider, useTheme } from "next-themes";
 import { Toaster } from "sonner";
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -41,7 +41,13 @@ type Options = {
   current: Workspace;
   datasets: Record<
     string,
-    { label: string; tasks: string[]; expected: number }
+    {
+      label: string;
+      tasks: string[];
+      expected: number;
+      url?: string;
+      commit?: string;
+    }
   >;
   agents: Record<string, string>;
 };
@@ -117,8 +123,8 @@ function WorkspacePage({
   const [error, fail] = useState("");
   const [search, filter] = useState("");
   const creating = modal === "create";
-  const ds = options.datasets[dataset];
-  const complete = ds.tasks.length === ds.expected;
+  const ds = options.datasets[dataset] ?? options.datasets.tb;
+  const complete = ds.tasks.length > 0 && ds.tasks.length === ds.expected;
   const rows = useQuery({
     queryKey: ["results", w.name],
     queryFn: () =>
@@ -208,13 +214,44 @@ function WorkspacePage({
           并发 {w.parallel} / 每题 {w.samples} 次
         </span>
       </div>
+      <div className="flex items-center justify-between">
+        <h2 className="font-semibold">评测题库</h2>
+        <DatasetImport />
+      </div>
       <div className="grid gap-3 sm:grid-cols-2">
         {Object.entries(options.datasets).map(([id, d]) => (
           <div
             key={id}
             className="flex items-center justify-between rounded-lg border p-4 text-sm"
           >
-            <span className="font-medium">{d.label}</span>
+            <div className="min-w-0">
+              <div className="truncate font-medium">{d.label}</div>
+              {d.url ? (
+                <a
+                  className="text-xs text-muted-foreground hover:underline"
+                  href={d.url.replace(/\.git$/, "")}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Git · {d.commit?.slice(0, 8)} ↗
+                </a>
+              ) : d.url === "" ? (
+                <span className="text-xs text-muted-foreground">ZIP 导入</span>
+              ) : (
+                <a
+                  className="text-xs text-muted-foreground hover:underline"
+                  href={
+                    id === "tb"
+                      ? "https://github.com/laude-institute/terminal-bench-2/tree/69671fbaac6d67a7ef0dfec016cc38a64ef7a77c"
+                      : "https://github.com/laude-institute/harbor-datasets/tree/86723674f04e4209ac479d0fb75d9d9f44b4377e/datasets/swebench-verified"
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  GitHub 参考版本 ↗
+                </a>
+              )}
+            </div>
             <Badge variant="outline">
               {d.tasks.length} / {d.expected} 题
             </Badge>
@@ -606,3 +643,135 @@ createRoot(document.getElementById("root")!).render(
     </ThemeProvider>
   </BrowserRouter>,
 );
+
+function DatasetImport() {
+  const client = useQueryClient();
+  const [visible, show] = useState(false);
+  const [mode, choose] = useState("git");
+  const [pending, busy] = useState(false);
+  const [error, fail] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const params = new URLSearchParams();
+    for (const [key, value] of fields)
+      if (typeof value === "string" && value.trim())
+        params.set(key, value.trim());
+    const file = fields.get("file");
+    busy(true);
+    fail("");
+    try {
+      const response = await fetch("/bench-api/datasets?" + params, {
+        method: "POST",
+        headers: { "X-AgentBench": "launch" },
+        body: file instanceof File ? file : null,
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.detail || "导入失败");
+      await client.invalidateQueries({ queryKey: ["bench"] });
+      toast.success(result.id + " 已导入 " + result.count + " 题");
+      show(false);
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      busy(false);
+    }
+  }
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          show(true);
+          fail("");
+        }}
+      >
+        ＋ 导入题库
+      </Button>
+      <Dialog
+        open={visible}
+        onOpenChange={(v) => {
+          if (!pending) show(v);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>导入题库</DialogTitle>
+            <DialogDescription>
+              全部工作区共享。评测会运行题库中的脚本，请仅导入可信来源。
+            </DialogDescription>
+          </DialogHeader>
+          <form className="grid gap-4" onSubmit={submit}>
+            <div className="flex gap-2">
+              {[
+                ["git", "Git 仓库"],
+                ["zip", "上传 ZIP"],
+              ].map(([key, title]) => (
+                <Button
+                  type="button"
+                  key={key}
+                  disabled={pending}
+                  variant={mode === key ? "default" : "outline"}
+                  onClick={() => {
+                    choose(key);
+                    fail("");
+                  }}
+                >
+                  {title}
+                </Button>
+              ))}
+            </div>
+            <label className={label}>
+              题库名称
+              <Input
+                name="name"
+                required
+                maxLength={64}
+                placeholder="例如 internal-code-v1"
+              />
+            </label>
+            {mode === "git" ? (
+              <>
+                <label className={label}>
+                  仓库地址
+                  <Input
+                    name="url"
+                    required
+                    type="url"
+                    placeholder="https://git.example.com/team/tasks.git"
+                  />
+                </label>
+                <label className={label}>
+                  分支、标签或提交号
+                  <Input name="ref" placeholder="默认 HEAD" />
+                </label>
+              </>
+            ) : (
+              <label className={label}>
+                ZIP 文件 · 最大 128 MiB
+                <Input type="file" name="file" required accept=".zip" />
+              </label>
+            )}
+            <label className={label}>
+              题库子目录（可选）
+              <Input name="subdir" placeholder="例如 datasets/my-tasks" />
+            </label>
+            <p className="text-xs leading-5 text-muted-foreground">
+              每道题放在独立目录中，包含
+              task.toml、instruction.md、环境和验证脚本。导入后使用本地快照，同名题库不会被覆盖。
+            </p>
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <Button disabled={pending}>
+              {pending ? "正在导入并校验…" : "确认导入"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

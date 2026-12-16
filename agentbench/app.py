@@ -19,6 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agentbench.datasets import catalog, import_dataset
+
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("AGENTBENCH_HOME", ROOT / ".local")).resolve()
 JOBS = DATA / "jobs"
@@ -133,7 +135,18 @@ class Run(BaseModel):
     samples: int = Field(ge=1, le=10)
 
 
+@app.post("/datasets")
+async def add_dataset(
+    request: Request, name: str, url: str = "", ref: str = "HEAD", subdir: str = ""
+):
+    return await import_dataset(request, DATA, name, url, ref, subdir)
+
+
 def directory(key: str) -> Path:
+    if key not in SETS:
+        if key not in catalog(DATA):
+            raise HTTPException(404, "题库不存在")
+        return DATA / "datasets" / key / key
     return Path(os.getenv(f"AGENTBENCH_{key.upper()}", DATA / SETS[key][1])).resolve()
 
 
@@ -141,7 +154,7 @@ def tasks(key: str) -> list[str]:
     return sorted(
         p.parent.name
         for p in directory(key).glob("*/task.toml")
-        if (p.parent / "instruction.md").is_file()
+        if key not in SETS or (p.parent / "instruction.md").is_file()
     )
 
 
@@ -154,15 +167,21 @@ def agents():
 
 def build(run: Run, workspace: Workspace | None = None):
     workspace = workspace or read_workspace(run.workspace)
+    custom = catalog(DATA)
     if (
         run.dataset not in SETS
+        and run.dataset not in custom
         or not set(run.agents) <= agents().keys()
         or len(set(run.agents)) != len(run.agents)
     ):
         raise HTTPException(422, "请选择有效的数据集和 Agent")
     names = tasks(run.dataset)
-    if not run.task and len(names) != EXPECTED[run.dataset]:
-        raise HTTPException(409, "题数与官方全集不符，请指定单题或完成导入")
+    if not run.task and len(names) != (
+        EXPECTED[run.dataset]
+        if run.dataset in SETS
+        else custom[run.dataset]["expected"]
+    ):
+        raise HTTPException(409, "题数与预期不符，请指定单题或完成导入")
     if not names or (run.task and run.task not in names):
         raise HTTPException(422, "数据集或题目不可用")
     base = workspace.api_url.rstrip("/").removesuffix("/v1")
@@ -207,7 +226,8 @@ def options(workspace: str = "default"):
         "datasets": {
             k: {"label": v[0], "expected": EXPECTED[k], "tasks": tasks(k)}
             for k, v in SETS.items()
-        },
+        }
+        | {k: {"label": k, "tasks": tasks(k), **v} for k, v in catalog(DATA).items()},
         "agents": agents(),
         "current": public(w),
         "names": sorted(

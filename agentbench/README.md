@@ -4,7 +4,7 @@
 
 ## 准备
 
-需要 Docker、Python 3.12、uv 0.13.5 或更高版本、Bun。构建机准备依赖、任务包及镜像。
+需要 Docker、Python 3.12、uv 0.13.5 或更高版本、Bun。构建机准备依赖、任务包及镜像。若通过网页导入，仅需执行前两条构建命令。
 
 ```bash
 uv sync --frozen --python 3.12
@@ -15,6 +15,23 @@ uv run harbor download swe-bench/swe-bench-verified --export -o agentbench/.loca
 ```
 
 也可将已有两套任务目录分别设为 AGENTBENCH_TB、AGENTBENCH_SWE，每个目录下一级为各题的 task.toml 所在文件夹。全量入口仅在识别到 89 或 500 题时启用，题数检查无法验证版本和内容。SWE 默认取下载时的 latest，正式比较请保留同一份快照。任务文件不包含 Docker 镜像。需单独准备镜像、Agent 安装源、测试依赖、Git 及内网 mirrors。主机代理未必会自动传给沙箱，部署前应禁止公网出口并实际验证。
+
+## 自定义题库
+
+网页「导入题库」支持两种来源。所有工作区共享已导入的题库，导入前请确认任务脚本和 Dockerfile 可信。
+
+- **Git 仓库**　输入 HTTP(S) 仓库地址、分支或提交号及相对目录。版本留空使用 HEAD。请勿在地址内放入凭据。私有仓库需提前为服务账号配置非交互式 Git 认证。内网可使用镜像仓库。[两套公开题库的 Git 地址和固定版本](../README.md#2-选择题库来源)。
+- **上传 ZIP**　选择压缩包和可选相对目录。例如任务在 `repo/tasks/problem-a/task.toml`，子目录可填 `repo/tasks`。ZIP 最大 128 MiB，展开后最大 512 MiB、50000 个条目，不接受软链接。Git 导出的任务快照也遵循这些限额。
+
+每题一个目录。最简单的单步任务可参考 [hello-world](../examples/tasks/hello-world)。从仓库根目录运行以下命令即可生成用于测试上传的单题 ZIP。
+
+```bash
+git archive --format=zip -o /tmp/demo.zip HEAD examples/tasks/hello-world
+```
+
+上传时将子目录设为 `examples/tasks`。Harbor 会校验任务结构。导入成功后，在「新建评测」中选择新题库和全量或单题。验证脚本应输出 0 或 1 的 reward，平台仅汇总有效二值评分。
+
+快照位于 `$AGENTBENCH_HOME/datasets/<名称>/`，其中 `source.json` 记录来源、实际提交号（仅 Git）、子目录和题数。已导入版本不会自动更新。重新导入时使用新名称，不覆盖已完成评测所用的题库。
 
 ## 启动
 

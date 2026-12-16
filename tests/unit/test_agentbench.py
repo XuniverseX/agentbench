@@ -171,3 +171,87 @@ def test_details_are_scoped_and_redacted(client):
     (folder / "workspace").write_text("other")
     assert client.get("/details?job=ab-fixture").status_code == 404
     assert client.get("/details?job=../ab-fixture").status_code == 404
+
+
+def example_zip():
+    import io
+    import zipfile
+    from pathlib import Path
+
+    buf = io.BytesIO()
+    example = Path("examples/tasks/hello-world")
+    with zipfile.ZipFile(buf, "w") as z:
+        for f in example.rglob("*"):
+            if f.is_file():
+                z.write(f, "repo/tasks/" + str(f.relative_to(example.parent)))
+    return buf.getvalue()
+
+
+def test_zip_dataset(client):
+    headers = {"X-AgentBench": "launch"}
+    body = example_zip()
+    url = "/datasets?name=demo"
+    assert client.post(url, content=body).status_code == 403
+    response = client.post(url, headers=headers, content=body)
+    assert response.status_code == 200, response.text
+    assert client.post(url, headers=headers, content=body).status_code == 409
+    assert client.get("/options").json()["datasets"]["demo"]["tasks"] == ["hello-world"]
+    run = ab.Run(**(request_config() | {"dataset": "demo"}))
+    job = JobConfig.model_validate(ab.build(run))
+    assert job.datasets[0].task_names == ["hello-world"]
+    assert (job.datasets[0].path / "hello-world/tests/test.sh").is_file()
+
+
+def test_invalid_imports(client):
+    import io
+    import zipfile
+
+    headers = {"X-AgentBench": "launch"}
+    for filename in ("../escape", "/absolute", "repo/broken/task.toml", "empty.txt"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(filename, "bad")
+        assert (
+            client.post(
+                "/datasets?name=bad", headers=headers, content=buf.getvalue()
+            ).status_code
+            == 422
+        )
+    for params in [
+        {"name": "tb"},
+        {"name": "../x"},
+        {"name": "bad", "subdir": "../"},
+        {"name": "bad", "url": "file:///tmp/demo"},
+        {"name": "bad", "url": "https://user:pass@invalid.local/repo"},
+    ]:
+        assert (
+            client.post(
+                "/datasets", params=params, headers=headers, content=example_zip()
+            ).status_code
+            == 422
+        )
+    assert "bad" not in client.get("/options").json()["datasets"]
+
+
+def test_git_dataset(client):
+    body = example_zip()
+
+    def snapshot(url, ref, repo, archive, subdir):
+        archive.write_bytes(body)
+        return "c" * 40
+
+    with patch("agentbench.datasets.git_snapshot", side_effect=snapshot):
+        response = client.post(
+            "/datasets",
+            params={
+                "name": "release",
+                "url": "https://git.invalid/repo.git",
+                "ref": "v1",
+                "subdir": "repo/tasks",
+            },
+            headers={"X-AgentBench": "launch"},
+        )
+    assert response.status_code == 200, response.text
+    entry = client.get("/options").json()["datasets"]["release"]
+    assert entry["commit"] == "c" * 40
+    assert entry["tasks"] == ["hello-world"]
