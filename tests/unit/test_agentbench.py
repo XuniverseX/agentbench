@@ -255,3 +255,34 @@ def test_git_dataset(client):
     entry = client.get("/options").json()["datasets"]["release"]
     assert entry["commit"] == "c" * 40
     assert entry["tasks"] == ["hello-world"]
+
+
+@pytest.mark.parametrize("path", ["/custom/v2", "/proxy/v1", ""])
+def test_exact_model_endpoint(client, path):
+    url = "https://model.invalid" + path
+    response = client.post(
+        "/workspace",
+        headers={"X-AgentBench": "launch"},
+        json={
+            "name": "direct",
+            "create": True,
+            "api_url": url,
+            "api_key": "test-direct",
+            "model": "demo",
+            "url_mode": "exact",
+        },
+    )
+    assert response.status_code == 200
+    assert "test-direct" not in response.text
+    job = JobConfig.model_validate(
+        ab.build(ab.Run(**request_config(), workspace="direct"))
+    )
+    assert all(agent.base_url == url for agent in job.agents)
+    assert all(agent.model_api_key_name == "AGENTBENCH_API_KEY" for agent in job.agents)
+
+
+def test_service_env_does_not_reuse_old_key(client, monkeypatch):
+    monkeypatch.setenv("AGENTBENCH_API_URL", "https://service.invalid")
+    assert not ab.read_workspace("default").api_key
+    monkeypatch.setenv("AGENTBENCH_API_KEY", "new-key")
+    assert ab.read_workspace("default").api_key.get_secret_value() == "new-key"

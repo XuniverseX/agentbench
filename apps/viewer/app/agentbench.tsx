@@ -31,6 +31,7 @@ import {
 type Workspace = {
   name: string;
   api_url: string;
+  url_mode: "auto" | "exact";
   ready: boolean;
   model: string;
   parallel: number;
@@ -199,14 +200,14 @@ function WorkspacePage({
           className="ml-auto"
           onClick={() => open(w.ready ? "run" : "edit")}
         >
-          {w.ready ? "＋ 新建评测" : "配置网关"}
+          {w.ready ? "＋ 新建评测" : "配置模型服务"}
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
         <Badge variant="secondary">
           {w.ready ? "密钥已配置" : "密钥未配置"}
         </Badge>
-        <span>{w.api_url || "请配置 New API 地址"}</span>
+        <span>{w.api_url || "未设置模型服务地址"}</span>
         <span>·</span>
         <span>{w.model || "未设置默认模型"}</span>
         <span>·</span>
@@ -367,7 +368,7 @@ function WorkspacePage({
             <DialogDescription>
               {modal === "run"
                 ? w.name + " · " + w.api_url
-                : "密钥仅写入服务端配置文件。更换网关时需重新填写。"}
+                : "可直连模型服务，也可使用兼容网关。更换地址时需重新填写密钥。"}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={submit} key={modal}>
@@ -432,14 +433,25 @@ function WorkspacePage({
                   </label>
                 )}
                 <label className={label}>
-                  API URL
+                  模型服务地址（Base URL）
                   <Input
                     name="api_url"
                     type="url"
                     required
                     defaultValue={creating ? "" : w.api_url}
-                    placeholder="https://gateway.example.com/v1"
+                    placeholder="https://api.example.com/v1"
                   />
+                </label>
+                <label className={label}>
+                  地址处理
+                  <select
+                    name="url_mode"
+                    className={select}
+                    defaultValue={creating ? "auto" : w.url_mode}
+                  >
+                    <option value="auto">按 Agent 自动适配 /v1</option>
+                    <option value="exact">使用填写的地址，不增减 /v1</option>
+                  </select>
                 </label>
                 <label className={label}>
                   API Key

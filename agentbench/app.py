@@ -9,6 +9,7 @@ import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -39,6 +40,7 @@ app.add_middleware(
 class Workspace(BaseModel):
     name: str = Field(pattern=r"^[a-zA-Z0-9_一-鿿-]{1,48}$")
     api_url: str
+    url_mode: Literal["auto", "exact"] = "auto"
     api_key: SecretStr = SecretStr("")
     model: str = Field(max_length=128)
     parallel: int = Field(default=2, ge=1, le=16)
@@ -61,11 +63,18 @@ def read_workspace(name: str):
         return Workspace.model_validate_json(path.read_bytes())
     if name != "default":
         raise HTTPException(404, "工作区不存在")
+    prefix = (
+        "AGENTBENCH"
+        if any(
+            key in os.environ for key in ("AGENTBENCH_API_URL", "AGENTBENCH_API_KEY")
+        )
+        else "NEW"
+    )
     return Workspace(
         name=name,
-        api_url=os.getenv("NEW_API_URL", ""),
-        api_key=SecretStr(os.getenv("NEW_API_KEY", "")),
-        model=os.getenv("NEW_API_MODEL", ""),
+        api_url=os.getenv(f"{prefix}_API_URL", ""),
+        api_key=SecretStr(os.getenv(f"{prefix}_API_KEY", "")),
+        model=os.getenv("AGENTBENCH_MODEL", os.getenv("NEW_API_MODEL", "")),
     )
 
 
@@ -83,7 +92,7 @@ lock = threading.Lock()
 def save(w: Workspace, request: Request):
     if request.headers.get("x-agentbench") != "launch":
         raise HTTPException(403)
-    w.api_url = w.api_url.strip().rstrip("/").removesuffix("/v1")
+    w.api_url = w.api_url.strip().rstrip("/")
     try:
         u = urlsplit(w.api_url)
         if (
@@ -98,7 +107,7 @@ def save(w: Workspace, request: Request):
             raise ValueError
     except ValueError:
         raise HTTPException(
-            422, "请填写网关根地址，不要包含账号、密码或查询参数"
+            422, "请填写模型服务的 HTTP(S) 基础地址，不要包含账号、密码或查询参数"
         ) from None
     path = DATA / "workspaces" / f"{w.name}.json"
     with lock:
@@ -107,10 +116,12 @@ def save(w: Workspace, request: Request):
             raise HTTPException(409, "工作区名称已存在")
         old = None if w.create else read_workspace(w.name)
         key = w.api_key.get_secret_value().strip()
-        if not key and old and old.api_url.rstrip("/").removesuffix("/v1") == w.api_url:
+        if not key and old and old.api_url.rstrip("/") == w.api_url:
             key = old.api_key.get_secret_value()
         if not key or any(c in key for c in ("\r", "\n", "\x00")):
-            raise HTTPException(422, "新建工作区或更换网关时，请填写新的 API Key")
+            raise HTTPException(
+                422, "新建工作区或更换模型服务地址时，请填写新的 API Key"
+            )
         w.api_key = SecretStr(key)
         with tempfile.NamedTemporaryFile(
             dir=path.parent, delete=False, mode="w"
@@ -186,7 +197,7 @@ def build(run: Run, workspace: Workspace | None = None):
         raise HTTPException(422, "数据集或题目不可用")
     base = workspace.api_url.rstrip("/").removesuffix("/v1")
     if not base or not workspace.api_key:
-        raise HTTPException(409, "请先配置工作区网关")
+        raise HTTPException(409, "请先配置模型服务")
     configs = []
     for name in run.agents:
         cc = name == "claude-code"
@@ -199,8 +210,10 @@ def build(run: Run, workspace: Workspace | None = None):
             dict(
                 agent,
                 model_name=("anthropic/" if cc else "openai/") + run.model,
-                model_api_key_name="NEW_API_KEY",
-                base_url=base if cc else base + "/v1",
+                model_api_key_name="AGENTBENCH_API_KEY",
+                base_url=workspace.api_url.rstrip("/")
+                if workspace.url_mode == "exact"
+                else (base if cc else base + "/v1"),
             )
         )
     return {
@@ -265,6 +278,9 @@ def launch(run: Run, request: Request):
             stderr=subprocess.STDOUT,
             env={
                 **os.environ,
+                "AGENTBENCH_API_KEY": w.api_key.get_secret_value(),
+                "AGENTBENCH_API_URL": w.api_url,
+                "AGENTBENCH_MODEL": run.model,
                 "NEW_API_KEY": w.api_key.get_secret_value(),
                 "NEW_API_URL": w.api_url,
                 "HARBOR_TELEMETRY": "0",

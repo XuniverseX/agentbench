@@ -35,13 +35,13 @@ git archive --format=zip -o /tmp/demo.zip HEAD examples/tasks/hello-world
 
 ## 启动
 
-首次启动后，在 AgentBench 中创建工作区或配置 default，填写网关根地址（可带 /v1）、密钥、模型和默认执行参数。没有配置文件时 default 可读取 NEW_API_URL、NEW_API_KEY 和 NEW_API_MODEL。请使用评测专用凭证，不要将密钥写入仓库。可选 AGENTBENCH_ADAPTER 为可导入的 Harbor Agent 类路径，如 company.agent:InternalAgent，默认使用 OpenAI 兼容配置。
+首次启动后，在 AgentBench 中创建工作区或配置 default，填写直连模型服务或兼容网关的基础地址、密钥、模型和默认执行参数。没有配置文件时，default 可读取 `AGENTBENCH_API_URL`、`AGENTBENCH_API_KEY` 和 `AGENTBENCH_MODEL`。旧版环境变量仍可使用。请使用评测专用凭证，不要将密钥写入仓库。可选 AGENTBENCH_ADAPTER 为可导入的 Harbor Agent 类路径，如 company.agent:InternalAgent，默认使用 OpenAI 兼容配置。
 
 ```bash
 bash agentbench/start.sh
 ```
 
-在 http://127.0.0.1:8787/bench 选择同一模型和多个 Agent。先选单题验证工具调用。dsh、Codex 使用 /v1，Claude Code 使用根地址。任务由 harbor run -c 执行。默认日志在 agentbench/.local/runs/批次/run.log，结果在 agentbench/.local/jobs。可用 AGENTBENCH_HOME 调整数据根目录。点击评测批次查看逐题结果。退出页面不会取消已提交的任务。
+在 http://127.0.0.1:8787/bench 选择同一模型和多个 Agent。先选单题验证工具调用。默认按 Agent 适配地址，dsh、Codex 使用 /v1，Claude Code 使用根地址。服务使用自定义路径时可选择「使用填写的地址」，平台会保留版本路径。请填写基础地址，具体请求路径由 Agent 拼接。直连服务需支持所选 Agent 的协议及工具调用。任务由 harbor run -c 执行。默认日志在 agentbench/.local/runs/批次/run.log，结果在 agentbench/.local/jobs。可用 AGENTBENCH_HOME 调整数据根目录。点击评测批次查看逐题结果。退出页面不会取消已提交的任务。
 
 首页按 Agent 汇总有效二值 reward 的通过比例，重复执行逐次计数。无有效分数的已结束执行单列异常。该汇总不等于官方排行榜的 pass@k。定制页面不计算金额，原始日志保留上游字段。
 
